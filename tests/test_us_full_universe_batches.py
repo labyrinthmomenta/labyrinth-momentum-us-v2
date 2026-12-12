@@ -288,6 +288,9 @@ def test_locked_workspace_rejects_unapproved_database_symbol(pilot):
             "INSERT INTO daily_bars VALUES (?,?,?,?,?,?,?)",
             ("OUTSIDE", AS_OF.isoformat(), 1, 1, 1, 1, 100),
         )
+    kwargs["provider"] = lambda *args, **options: pytest.fail(
+        "Contaminated workspace must not contact data provider"
+    )
     with pytest.raises(ValueError, match="out-of-plan bars"):
         run_one_full_universe_batch(
             batch_id=2, dry_run=False, confirm_research_network=True,
