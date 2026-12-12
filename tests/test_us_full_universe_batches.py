@@ -151,6 +151,7 @@ def test_real_batch_success_then_resume_skips_without_fetch(pilot):
     assert first["counts"] == {"SUCCESS": 25, "SKIPPED": 0, "FAILED": 0}
     assert first["workspace_progress"] == {
         "total": 26, "success_at_as_of": 25,
+        "deferred_short_history": 0,
         "failure_or_in_progress": 0, "not_attempted": 1,
     }
     assert first["full_market_rank_available"] is False
@@ -296,3 +297,84 @@ def test_locked_workspace_rejects_unapproved_database_symbol(pilot):
             batch_id=2, dry_run=False, confirm_research_network=True,
             **kwargs,
         )
+
+
+def test_recent_contiguous_listing_is_deferred_not_ranked_and_resume_skips(pilot):
+    """Like AADX: only 134 of required 253 sessions are available."""
+    kwargs = arguments(pilot)
+    original = kwargs["provider"]
+    requested = []
+
+    def shortened(symbol, *, start, end):
+        requested.append(symbol)
+        full = original(symbol, start=start, end=end)
+        return full[-134:] if symbol == "A00" else full
+
+    kwargs["provider"] = shortened
+    first = run_one_full_universe_batch(
+        batch_id=1, dry_run=False, confirm_research_network=True,
+        **kwargs,
+    )
+    assert first["run_status"] == "BATCH_COVERAGE_LIMITED"
+    assert first["counts"] == {"SUCCESS": 24, "SKIPPED": 0, "FAILED": 1}
+    assert first["coverage_counts"] == {
+        "SUCCESS": 24, "SKIPPED": 0, "DEFERRED_SHORT_HISTORY": 1,
+        "FAILED": 0, "NOT_ATTEMPTED": 0,
+    }
+    assert first["workspace_progress"] == {
+        "total": 26, "success_at_as_of": 24,
+        "deferred_short_history": 1,
+        "failure_or_in_progress": 0, "not_attempted": 1,
+    }
+    deferred = next(r for r in first["results"] if r["symbol"] == "A00")
+    assert deferred["status"] == "DEFERRED_SHORT_HISTORY"
+    assert deferred["eligibility"] == "DATA_INCOMPLETE"
+    assert deferred["coverage"]["available_sessions"] == 134
+    assert deferred["coverage"]["missing_for_momentum"] == 119
+    assert deferred["coverage"]["ipo_verified"] is False
+    assert first["full_market_rank_available"] is False
+    assert len(requested) == 25
+
+    # A second run on the same frozen as_of uses both SQLite checkpoints.
+    kwargs["provider"] = lambda *args, **opts: pytest.fail(
+        "Short coverage or stored successes must never re-request on resume"
+    )
+    second = run_one_full_universe_batch(
+        batch_id=1, dry_run=False, confirm_research_network=True,
+        **kwargs,
+    )
+    assert second["counts"] == {"SUCCESS": 0, "SKIPPED": 24, "FAILED": 0}
+    assert second["coverage_counts"] == {
+        "SUCCESS": 0, "SKIPPED": 24, "DEFERRED_SHORT_HISTORY": 1,
+        "FAILED": 0, "NOT_ATTEMPTED": 0,
+    }
+    assert second["run_status"] == "BATCH_COVERAGE_LIMITED"
+    assert Path(first["attempt_report"]).is_file()
+    assert Path(second["attempt_report"]).is_file()
+
+
+def test_internal_missing_session_is_failure_not_short_history(pilot):
+    """A one-day gap is not evidence of a newly listed company."""
+    kwargs = arguments(pilot)
+    original = kwargs["provider"]
+
+    def internal_gap(symbol, *, start, end):
+        rows = original(symbol, start=start, end=end)
+        if symbol == "A00":
+            del rows[30]
+        return rows
+
+    kwargs["provider"] = internal_gap
+    result = run_one_full_universe_batch(
+        batch_id=1, dry_run=False, confirm_research_network=True,
+        **kwargs,
+    )
+    assert result["run_status"] == "HAS_FAILURES"
+    assert result["coverage_counts"]["FAILED"] == 1
+    assert result["coverage_counts"]["DEFERRED_SHORT_HISTORY"] == 0
+    assert result["workspace_progress"]["deferred_short_history"] == 0
+    assert result["workspace_progress"]["failure_or_in_progress"] == 1
+    failed = next(item for item in result["results"] if item["symbol"] == "A00")
+    assert failed["status"] == "FAILED"
+    assert failed["error_category"] == "DATA_QUALITY_ERROR"
+    assert failed["coverage"] is None
