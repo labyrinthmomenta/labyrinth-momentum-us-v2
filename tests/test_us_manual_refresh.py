@@ -74,9 +74,9 @@ def pilot(tmp_path):
     rows = []
     for i, symbol in enumerate(SYMBOLS):
         decision = (
-            "INCLUDE" if i < 17 else
-            "REVIEW_REQUIRED" if i == 17 else
-            "EXCLUDE" if i == 18 else "INCLUDE"
+            "REVIEW_REQUIRED" if symbol == "T"
+            else "EXCLUDE" if symbol == "NOK"
+            else "INCLUDE"
         )
         rows.append({
             "symbol": symbol, "mic": "XNAS",
