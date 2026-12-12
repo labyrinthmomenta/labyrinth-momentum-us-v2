@@ -390,6 +390,9 @@ def run_one_full_universe_batch(
     db = _initialize_workspace(workspace, _workspace_record(plan, as_of))
 
     with hold_daily_ingestion_lock(db):
+        # A contaminated workspace must never trigger fresh provider calls.
+        _workspace_progress(db, plan.symbols, as_of)
+
         # Check that immutable review/plan inputs did not change while creating DB.
         if (
             _sha256_input_file(plan_path) != plan.plan_sha256
