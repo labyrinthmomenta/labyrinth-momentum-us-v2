@@ -10,6 +10,7 @@ import exchange_calendars as xcals
 import pytest
 
 from src.calculation.engine import PriceBar
+from src.data.providers.request_pacer import RequestPacer
 from src.research.us_manual_refresh import (
     _safety_preflight,
     run_manual_research_refresh,
@@ -126,6 +127,7 @@ def make_provider(pilot, *, missing_latest=None):
 def run(pilot, **changes):
     args = {key: value for key, value in pilot.items() if key != "full"}
     args["provider"] = make_provider(pilot)
+    args["pacer"] = RequestPacer(min_interval_seconds=0)
     args.update(changes)
     return run_manual_research_refresh(**args)
 
