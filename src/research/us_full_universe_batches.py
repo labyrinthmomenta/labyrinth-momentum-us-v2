@@ -30,6 +30,12 @@ from src.data.providers.controlled_yahoo import (
 from src.data.providers.request_pacer import RequestPacer
 from src.data.providers.yahoo_history import fetch_history_bars
 from src.data.session_clock import resolve_ingestion_session
+from src.research.us_batch_coverage import (
+    assess_short_history,
+    ensure_short_history_table,
+    read_short_histories,
+    record_short_history,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -323,6 +329,14 @@ def _workspace_progress(db_path: Path, symbols: Sequence[str], as_of: date) -> d
     if any(sym not in allowed for sym, _, _ in rows):
         raise ValueError("Research DB contains out-of-plan status")
     status_map = {sym: (status, last) for sym, status, last in rows}
+    deferred = read_short_histories(db_path)
+    for symbol, evidence in deferred.items():
+        if symbol not in allowed:
+            raise ValueError("Research coverage contains out-of-plan symbol")
+        if evidence["as_of"] != as_of.isoformat():
+            raise ValueError("Research coverage as_of mismatch")
+        if status_map.get(symbol, (None,))[0] != "FAILED":
+            raise ValueError("Research coverage conflicts with ingestion status")
     done = sum(
         state == "SUCCESS" and session == as_of.isoformat()
         for state, session in status_map.values()
@@ -330,9 +344,10 @@ def _workspace_progress(db_path: Path, symbols: Sequence[str], as_of: date) -> d
     return {
         "total": len(symbols),
         "success_at_as_of": done,
+        "deferred_short_history": len(deferred),
         "failure_or_in_progress": sum(
-            state in {"FAILED", "IN_PROGRESS"}
-            for state, _ in status_map.values()
+            state in {"FAILED", "IN_PROGRESS"} and symbol not in deferred
+            for symbol, (state, _) in status_map.items()
         ),
         "not_attempted": len(symbols) - len(status_map),
     }
@@ -390,6 +405,9 @@ def run_one_full_universe_batch(
     db = _initialize_workspace(workspace, _workspace_record(plan, as_of))
 
     with hold_daily_ingestion_lock(db):
+        # Research schema migration applies to the isolated workspace only.
+        ensure_short_history_table(db)
+
         # A contaminated workspace must never trigger fresh provider calls.
         _workspace_progress(db, plan.symbols, as_of)
 
@@ -410,13 +428,23 @@ def run_one_full_universe_batch(
         if attempt_file.exists() or attempt_file.is_symlink():
             raise FileExistsError(attempt_file)
 
+        # A verified *short contiguous* history is a coverage limitation,
+        # never a valid 12-1 Momentum sample and never proof of an IPO.
+        previous_deferrals = read_short_histories(db)
+        pending = tuple(s for s in symbols if s not in previous_deferrals)
+        short_observations: dict[str, dict] = {}
+
         # No automatic ticker normalization or lossy dot/hyphen conversion.
         def guarded_provider(symbol: str, *, start: date, end: date) -> list[PriceBar]:
             if UNAMBIGUOUS_PROVIDER_SYMBOL.fullmatch(symbol) is None:
                 raise DataQualityError(
                     f"Provider mapping unresolved for official symbol: {symbol}"
                 )
-            return provider(symbol, start=start, end=end)
+            bars = list(provider(symbol, start=start, end=end))
+            evidence = assess_short_history(bars, as_of=as_of)
+            if evidence is not None:
+                short_observations[symbol] = evidence
+            return bars
 
         fetcher = make_controlled_yahoo_history_fetcher(
             start=date(2025, 1, 1),
@@ -426,34 +454,92 @@ def run_one_full_universe_batch(
         )
 
         result = run_daily_batches(
-            db, symbols,
+            db, pending,
             as_of=as_of, fetcher=fetcher, batch_size=25,
         )
+
+        for item in result.results:
+            if (
+                item.status == "FAILED"
+                and item.error_category == "DATA_QUALITY_ERROR"
+                and item.symbol in short_observations
+            ):
+                record_short_history(
+                    db, symbol=item.symbol, as_of=as_of,
+                    coverage=short_observations[item.symbol],
+                )
+
+        deferrals = read_short_histories(db)
         progress = _workspace_progress(db, plan.symbols, as_of)
+        attempted = {item.symbol: item for item in result.results}
+        report_results = []
+        coverage_counts = {
+            "SUCCESS": 0, "SKIPPED": 0,
+            "DEFERRED_SHORT_HISTORY": 0,
+            "FAILED": 0, "NOT_ATTEMPTED": 0,
+        }
+
+        for symbol in symbols:
+            item = attempted.get(symbol)
+            evidence = deferrals.get(symbol)
+            if evidence is not None:
+                classification = "DEFERRED_SHORT_HISTORY"
+                report_results.append({
+                    "symbol": symbol,
+                    "status": classification,
+                    "raw_ingestion_status": item.status if item else "FAILED",
+                    "rows": 0,
+                    "eligibility": "DATA_INCOMPLETE",
+                    "error_category": None,
+                    "retryable": False,
+                    "reason": (
+                        "Verified contiguous provider history below 253 "
+                        "sessions; not yet eligible for Momentum/FIP ranking"
+                    ),
+                    "coverage": evidence,
+                })
+            elif item is not None:
+                classification = item.status
+                report_results.append({
+                    "symbol": item.symbol,
+                    "status": classification,
+                    "raw_ingestion_status": item.status,
+                    "rows": item.rows,
+                    "eligibility": item.eligibility,
+                    "error_category": item.error_category,
+                    "retryable": item.retryable,
+                    "reason": item.reason,
+                    "coverage": None,
+                })
+            else:
+                classification = "NOT_ATTEMPTED"
+                report_results.append({
+                    "symbol": symbol, "status": classification,
+                    "raw_ingestion_status": None,
+                    "rows": 0, "eligibility": None,
+                    "error_category": None, "retryable": False,
+                    "reason": "Batch circuit breaker stopped pending work",
+                    "coverage": None,
+                })
+            coverage_counts[classification] += 1
+
+        run_status = (
+            "INTERRUPTED" if result.stopped_early
+            else "HAS_FAILURES" if coverage_counts["FAILED"]
+            else "BATCH_COVERAGE_LIMITED"
+            if coverage_counts["DEFERRED_SHORT_HISTORY"]
+            else "BATCH_COMPLETE"
+        )
 
         status = {
             **preview,
             "result": "BATCH_ATTEMPT_RECORDED",
-            "run_status": (
-                "INTERRUPTED" if result.stopped_early
-                else "HAS_FAILURES" if result.counts["FAILED"]
-                else "BATCH_COMPLETE"
-            ),
+            "run_status": run_status,
             "counts": result.counts,
+            "coverage_counts": coverage_counts,
             "stopped_early": result.stopped_early,
             "unprocessed_symbols": list(result.unprocessed_symbols),
-            "results": [
-                {
-                    "symbol": r.symbol,
-                    "status": r.status,
-                    "rows": r.rows,
-                    "eligibility": r.eligibility,
-                    "error_category": r.error_category,
-                    "retryable": r.retryable,
-                    "reason": r.reason,
-                }
-                for r in result.results
-            ],
+            "results": report_results,
             "workspace_progress": progress,
             "price_basis": PRICE_BASIS,
             "full_market_rank_available": False,
