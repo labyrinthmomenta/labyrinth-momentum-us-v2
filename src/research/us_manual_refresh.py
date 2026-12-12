@@ -20,6 +20,7 @@ from src.calculation.engine import DataQualityError, PriceBar
 from src.data.daily_batch_orchestrator import run_daily_batches
 from src.data.incremental_history_fetcher import make_incremental_history_fetcher
 from src.data.providers.sessions import validate_recent_sessions
+from src.data.providers.request_pacer import RequestPacer
 from src.data.providers.yahoo_history import fetch_history_bars
 from src.data.session_clock import resolve_ingestion_session
 from src.data.storage.market_data import load_bars
@@ -135,6 +136,7 @@ def run_manual_research_refresh(
     manifest_path: Path = DEFAULT_MANIFEST,
     audit_path: Path = DEFAULT_AUDIT,
     overlap_sessions: int = 30,
+    pacer: RequestPacer | None = None,
 ) -> dict:
     """Backfill an isolated research copy with an explicitly selected provider.
 
@@ -172,6 +174,7 @@ def run_manual_research_refresh(
         as_of=as_of,
         full_start=date(2025, 7, 1),
         overlap_sessions=overlap_sessions,
+        pacer=pacer,
         provider=provider,
     )
     outcome = run_daily_batches(
