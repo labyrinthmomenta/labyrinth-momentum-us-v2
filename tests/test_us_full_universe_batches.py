@@ -378,3 +378,83 @@ def test_internal_missing_session_is_failure_not_short_history(pilot):
     assert failed["status"] == "FAILED"
     assert failed["error_category"] == "DATA_QUALITY_ERROR"
     assert failed["coverage"] is None
+
+
+def test_agm_class_a_explicit_provider_alias_retains_official_sqlite_identity(pilot):
+    """NYSE AGM.A maps to Yahoo AGM-A; it is NOT NYSE AGM Class C."""
+    plan, review = pilot["plan"], pilot["review"]
+    plan["batches"][1]["symbols"] = ["AGM.A"]
+    review["rows"][25]["symbol"] = "AGM.A"
+    review["rows"][25]["mic"] = "XNYS"
+    pilot["plan_path"].write_text(json.dumps(plan), encoding="utf-8")
+    pilot["review_path"].write_text(json.dumps(review), encoding="utf-8")
+    args = arguments(pilot)
+    args["expected_plan_sha256"] = hashlib.sha256(
+        pilot["plan_path"].read_bytes()
+    ).hexdigest()
+
+    calls = []
+    base = pilot["provider"]
+
+    def provider(symbol, *, start, end):
+        calls.append(symbol)
+        if symbol != "AGM-A":
+            raise AssertionError("Provider must receive AGM-A Class A symbol")
+        return base(symbol, start=start, end=end)
+
+    args["provider"] = provider
+    preview = run_one_full_universe_batch(
+        batch_id=2, dry_run=True, **args
+    )
+    assert preview["provider_mapping_unresolved"] == []
+    assert preview["explicit_provider_aliases"][0]["official_symbol"] == "AGM.A"
+    assert preview["explicit_provider_aliases"][0]["provider_symbol"] == "AGM-A"
+    assert preview["explicit_provider_aliases"][0]["mic"] == "XNYS"
+    assert not pilot["workspace"].exists()
+
+    first = run_one_full_universe_batch(
+        batch_id=2, dry_run=False, confirm_research_network=True, **args
+    )
+    assert first["counts"] == {"SUCCESS": 1, "SKIPPED": 0, "FAILED": 0}
+    assert first["run_status"] == "BATCH_COMPLETE"
+    assert first["explicit_provider_aliases"] == preview["explicit_provider_aliases"]
+    assert calls == ["AGM-A"]
+    db = pilot["workspace"] / "research_market_data.db"
+    with sqlite3.connect(db) as conn:
+        assert conn.execute(
+            "SELECT symbol FROM download_status"
+        ).fetchall() == [("AGM.A",)]
+        assert conn.execute(
+            "SELECT COUNT(*) FROM daily_bars WHERE symbol='AGM.A'"
+        ).fetchone()[0] == 253
+        assert conn.execute(
+            "SELECT COUNT(*) FROM daily_bars WHERE symbol='AGM-A'"
+        ).fetchone()[0] == 0
+
+    args["provider"] = lambda *a, **k: pytest.fail(
+        "Previously complete Class A data must not be re-fetched"
+    )
+    second = run_one_full_universe_batch(
+        batch_id=2, dry_run=False, confirm_research_network=True, **args
+    )
+    assert second["counts"] == {"SUCCESS": 0, "SKIPPED": 1, "FAILED": 0}
+    assert second["run_status"] == "BATCH_COMPLETE"
+
+
+def test_agm_class_a_alias_requires_nyse_official_listing(pilot):
+    """Proven alias is not accepted for an unrelated venue or fake roster."""
+    plan, review = pilot["plan"], pilot["review"]
+    plan["batches"][1]["symbols"] = ["AGM.A"]
+    review["rows"][25]["symbol"] = "AGM.A"
+    # fixture defaults to XNAS; verified class A security is XNYS.
+    pilot["plan_path"].write_text(json.dumps(plan), encoding="utf-8")
+    pilot["review_path"].write_text(json.dumps(review), encoding="utf-8")
+    args = arguments(pilot)
+    args["expected_plan_sha256"] = hashlib.sha256(
+        pilot["plan_path"].read_bytes()
+    ).hexdigest()
+    with pytest.raises(ValueError, match="Official exchange"):
+        run_one_full_universe_batch(
+            batch_id=2, dry_run=True, **args
+        )
+    assert not pilot["workspace"].exists()

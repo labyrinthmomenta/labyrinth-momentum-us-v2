@@ -36,13 +36,17 @@ from src.research.us_batch_coverage import (
     read_short_histories,
     record_short_history,
 )
+from src.research.us_provider_symbol_map import (
+    EXPLICIT_ALIASES,
+    alias_receipt,
+    yahoo_symbol_for,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 POLICY_VERSION = "common-stock-directory-review-v2"
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 # The directory ticker is never transformed into a Yahoo ticker implicitly.
-UNAMBIGUOUS_PROVIDER_SYMBOL = re.compile(r"[A-Z][A-Z0-9]{0,9}")
 PRICE_BASIS = "YAHOO_SPLIT_ADJUSTED_NOT_TOTAL_RETURN"
 
 
@@ -160,6 +164,12 @@ def validate_frozen_plan(
     included = [r for r in rows if r["decision"] == "INCLUDE"]
     if any(r.get("mic") not in {"XNAS", "XNYS", "XASE"} for r in included):
         raise ValueError("INCLUDE outside approved MIC scope")
+    for row in included:
+        alias = EXPLICIT_ALIASES.get(row["symbol"])
+        if alias is not None and row["mic"] != alias.mic:
+            raise ValueError(
+                f"Official exchange does not match provider alias: {row['symbol']}"
+            )
     candidates = sorted(r["symbol"] for r in included)
     if len(candidates) != len(set(candidates)):
         raise ValueError("Duplicate INCLUDE ticker; quarantine ambiguity")
@@ -382,8 +392,14 @@ def run_one_full_universe_batch(
         raise ValueError("Requested batch ID is outside the frozen plan")
 
     symbols = plan.batches[batch_id - 1]
-    mapped = [s for s in symbols if UNAMBIGUOUS_PROVIDER_SYMBOL.fullmatch(s)]
-    unresolved = [s for s in symbols if s not in mapped]
+    unresolved = [
+        symbol for symbol in symbols if yahoo_symbol_for(symbol) is None
+    ]
+    aliases = [
+        alias_receipt(symbol)
+        for symbol in symbols
+        if alias_receipt(symbol) is not None
+    ]
     preview = {
         "mode": "RESEARCH_ONLY",
         "as_of": as_of.isoformat(),
@@ -391,6 +407,7 @@ def run_one_full_universe_batch(
         "batch_count": len(plan.batches),
         "batch_symbols": list(symbols),
         "provider_mapping_unresolved": unresolved,
+        "explicit_provider_aliases": aliases,
         "plan_sha256": plan.plan_sha256,
         "production_approved": False,
         "publication_enabled": False,
@@ -434,13 +451,15 @@ def run_one_full_universe_batch(
         pending = tuple(s for s in symbols if s not in previous_deferrals)
         short_observations: dict[str, dict] = {}
 
-        # No automatic ticker normalization or lossy dot/hyphen conversion.
+        # Exact evidence-pinned class aliases only; no generic dot replacement.
+        # The ingestion status/database key remains the *official* symbol.
         def guarded_provider(symbol: str, *, start: date, end: date) -> list[PriceBar]:
-            if UNAMBIGUOUS_PROVIDER_SYMBOL.fullmatch(symbol) is None:
+            provider_symbol = yahoo_symbol_for(symbol)
+            if provider_symbol is None:
                 raise DataQualityError(
                     f"Provider mapping unresolved for official symbol: {symbol}"
                 )
-            bars = list(provider(symbol, start=start, end=end))
+            bars = list(provider(provider_symbol, start=start, end=end))
             evidence = assess_short_history(bars, as_of=as_of)
             if evidence is not None:
                 short_observations[symbol] = evidence
