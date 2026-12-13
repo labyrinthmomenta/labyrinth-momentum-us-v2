@@ -458,3 +458,101 @@ def test_agm_class_a_alias_requires_nyse_official_listing(pilot):
             batch_id=2, dry_run=True, **args
         )
     assert not pilot["workspace"].exists()
+
+
+def test_ako_distinct_nyse_ads_classes_both_ingest_with_official_identity(pilot):
+    """AKO.A and AKO.B must never use each other's NYSE ADS history."""
+    plan, review = pilot["plan"], pilot["review"]
+    plan["batches"][1]["symbols"] = ["AKO.A", "AKO.B"]
+    plan["candidate_count"] = 27
+    plan["total_official_records"] = 29
+    plan["decision_counts"]["INCLUDE"] = 27
+
+    review["rows"][25].update(symbol="AKO.A", mic="XNYS")
+    review["rows"].insert(
+        26,
+        {"symbol": "AKO.B", "mic": "XNYS",
+         "decision": "INCLUDE", "production_eligible": False,
+         "reason": "OFFLINE_TEST"},
+    )
+    review["total"] = 29
+    review["counts"]["INCLUDE"] = 27
+    pilot["plan_path"].write_text(json.dumps(plan))
+    pilot["review_path"].write_text(json.dumps(review))
+    args = arguments(pilot)
+    args["expected_plan_sha256"] = hashlib.sha256(
+        pilot["plan_path"].read_bytes()
+    ).hexdigest()
+    calls = []
+
+    def provider(symbol, *, start, end):
+        calls.append(symbol)
+        assert symbol in {"AKO-A", "AKO-B"}
+        return pilot["provider"](symbol, start=start, end=end)
+
+    args["provider"] = provider
+    preview = run_one_full_universe_batch(
+        batch_id=2, dry_run=True, **args,
+    )
+    assert preview["provider_mapping_unresolved"] == []
+    assert {
+        (r["official_symbol"], r["provider_symbol"], r["mic"])
+        for r in preview["explicit_provider_aliases"]
+    } == {
+        ("AKO.A", "AKO-A", "XNYS"),
+        ("AKO.B", "AKO-B", "XNYS"),
+    }
+    assert not pilot["workspace"].exists()
+    first = run_one_full_universe_batch(
+        batch_id=2, dry_run=False, confirm_research_network=True,
+        **args,
+    )
+    assert first["counts"] == {"SUCCESS": 2, "SKIPPED": 0, "FAILED": 0}
+    assert first["run_status"] == "BATCH_COMPLETE"
+    assert calls == ["AKO-A", "AKO-B"]
+    assert first["production_approved"] is False
+    assert first["full_market_rank_available"] is False
+    db = pilot["workspace"] / "research_market_data.db"
+    with sqlite3.connect(db) as conn:
+        assert conn.execute(
+            "SELECT symbol,status FROM download_status ORDER BY symbol"
+        ).fetchall() == [
+            ("AKO.A", "SUCCESS"),
+            ("AKO.B", "SUCCESS"),
+        ]
+        for symbol in ("AKO.A", "AKO.B"):
+            assert conn.execute(
+                "SELECT COUNT(*) FROM daily_bars WHERE symbol=?",
+                (symbol,),
+            ).fetchone()[0] == 253
+        assert conn.execute(
+            "SELECT COUNT(*) FROM daily_bars "
+            "WHERE symbol IN ('AKO-A','AKO-B')"
+        ).fetchone()[0] == 0
+    args["provider"] = lambda *a, **kw: pytest.fail(
+        "Stored NYSE ADS histories must be skipped"
+    )
+    resumed = run_one_full_universe_batch(
+        batch_id=2, dry_run=False, confirm_research_network=True,
+        **args,
+    )
+    assert resumed["counts"] == {"SUCCESS": 0, "SKIPPED": 2, "FAILED": 0}
+
+
+@pytest.mark.parametrize("symbol", ("AKO.A", "AKO.B"))
+def test_ako_alias_disallows_wrong_official_exchange(pilot, symbol):
+    plan, review = pilot["plan"], pilot["review"]
+    plan["batches"][1]["symbols"] = [symbol]
+    review["rows"][25]["symbol"] = symbol
+    # XNAS is deliberately wrong: these are XNYS ADS classes.
+    pilot["plan_path"].write_text(json.dumps(plan))
+    pilot["review_path"].write_text(json.dumps(review))
+    args = arguments(pilot)
+    args["expected_plan_sha256"] = hashlib.sha256(
+        pilot["plan_path"].read_bytes()
+    ).hexdigest()
+    with pytest.raises(ValueError, match="Official exchange"):
+        run_one_full_universe_batch(
+            batch_id=2, dry_run=True, **args,
+        )
+    assert not pilot["workspace"].exists()

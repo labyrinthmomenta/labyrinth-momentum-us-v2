@@ -1,9 +1,9 @@
 """Evidence-pinned Yahoo aliases for the *isolated US research* ingestion path.
 
-This is NOT a blanket dot-to-hyphen policy. One specifically corroborated
-NYSE Class A common-share identifier is allowed; all other ambiguous
-punctuation remains unresolved. The official directory ticker remains the
-research SQLite key, never the Yahoo provider symbol.
+This is NOT a blanket dot-to-hyphen policy. Only explicitly corroborated
+NYSE securities are allowed; all other ambiguous punctuation remains
+unresolved. The official directory ticker remains the research SQLite key,
+never the Yahoo provider symbol.
 
 Evidence (verified 2026-12-13):
 - SEC issuer filing identifies NYSE Class A *voting* common stock as AGM.A,
@@ -13,6 +13,14 @@ Evidence (verified 2026-12-13):
   by provider ticker AGM-A:
   https://finance.yahoo.com/quote/AGM-A/
   https://finance.yahoo.com/quote/AGM-A/history/
+- Embotelladora Andina's SEC annual report (filed 2026-04-01) names
+  NYSE AKO.A and AKO.B as Series A / Series B American Depositary Shares,
+  each ADS corresponding to an ADR holding six underlying common shares.
+  These are distinct US-listed share classes, NOT Chilean local symbols:
+  https://www.sec.gov/Archives/edgar/data/925261/000110465926038506/akoa-20251231x20f.htm
+- Yahoo Finance separately quotes NYSE AKO-A / AKO-B for those ADS classes:
+  https://finance.yahoo.com/quote/AKO-A/
+  https://finance.yahoo.com/quote/AKO-B/
 
 This evidence authorizes a provider identifier lookup only. It does not
 validate Yahoo bar coverage, corporate-action adjustment, security master
@@ -48,6 +56,28 @@ EXPLICIT_ALIASES = {
             "000084587726000139/agm-20260930.htm"
         ),
         evidence_provider="https://finance.yahoo.com/quote/AGM-A/",
+    ),
+    "AKO.A": ApprovedResearchAlias(
+        official_symbol="AKO.A",
+        provider_symbol="AKO-A",
+        mic="XNYS",
+        security_class="Series A American Depositary Shares (ADS)",
+        evidence_issuer=(
+            "https://www.sec.gov/Archives/edgar/data/925261/"
+            "000110465926038506/akoa-20251231x20f.htm"
+        ),
+        evidence_provider="https://finance.yahoo.com/quote/AKO-A/",
+    ),
+    "AKO.B": ApprovedResearchAlias(
+        official_symbol="AKO.B",
+        provider_symbol="AKO-B",
+        mic="XNYS",
+        security_class="Series B American Depositary Shares (ADS)",
+        evidence_issuer=(
+            "https://www.sec.gov/Archives/edgar/data/925261/"
+            "000110465926038506/akoa-20251231x20f.htm"
+        ),
+        evidence_provider="https://finance.yahoo.com/quote/AKO-B/",
     ),
 }
 
