@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from src.data.providers.request_pacer import RequestPacer
 from src.research.us_airi_gap_diagnostic import diagnose
 from src.research.us_airi_quarantine_gate import quarantine
 from tests.test_us_airi_gap_diagnostic import scenario as basic_scenario
@@ -29,6 +30,7 @@ def case(basic_scenario):
     diagnose(
         **diagnostic_args(s),
         confirm_research_network=True,
+        pacer=RequestPacer(min_interval_seconds=0),
         history=lambda symbol, *, start, end, keepna: (
             s["frame"](include_gap=True, missing=True)
             if keepna else s["frame"]()
@@ -120,13 +122,11 @@ def test_other_unresolved_failure_stops_the_quarantine_gate(case):
             "error_category='DATA_QUALITY_ERROR' WHERE symbol='A000'"
         )
     # A *fresh* diagnostic must be present for the changed DB.
-    diagnose_args = diagnostic_args(case)
-    fresh = case["output_dir"].parent / "fresh_diagnostic"
-    # The underlying scenario report was already created: do not rerun the
-    # old diagnostic over it; instead verify that the old hash fails closed.
+    # The underlying diagnostic is hash-pinned to the earlier database.
+    # Do not silently replace it after another symbol becomes a failure.
     with pytest.raises(ValueError, match="independent diagnostic"):
         quarantine(**kwargs(case))
-    assert not fresh.exists()
+    assert not case["quarantine_dir"].exists()
 
 
 def test_plan_and_review_must_remain_frozen(case):
