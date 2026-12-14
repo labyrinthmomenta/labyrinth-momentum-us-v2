@@ -15,7 +15,7 @@
 - **13.287** satır: **4.556 INCLUDE adayı**, **7.721 EXCLUDE**, **1.010 REVIEW_REQUIRED**.
 - Header/row/footer, flag, yinelenme, borsa ve kaynak zamanı denetimleri yapıldı.
 - `INCLUDE` yalnız `EXPLICIT_COMMON_NAME_CANDIDATE`; **production_eligible=false**.
-- Ana dal kanıtı: [A1 canlı audit](../A1_LIVE_AUDIT.md) ve [kaynak makbuzları](universe-2026-10-14.json).
+- Ana dal kanıtı: [A1 canlı audit](A1_LIVE_AUDIT.md) ve [kaynak makbuzları](audits/universe-2026-10-14.json).
 
 ### A4 — 14 Ekim 2026, resmî SEC × Nasdaq issuer eşleştirme
 
